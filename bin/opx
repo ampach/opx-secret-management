@@ -3,7 +3,7 @@
 # See README.md. macOS only; bash 3.2 compatible.
 set -euo pipefail
 
-OPX_VERSION=0.1.0
+OPX_VERSION=0.2.0
 
 # Resolve the real location of this script (it is usually a symlink in ~/.local/bin).
 _self="${BASH_SOURCE[0]}"
@@ -21,6 +21,7 @@ unset _self _dir
 . "$OPX_HOME/lib/keychain.sh"
 . "$OPX_HOME/lib/dotenv_guard.sh"
 . "$OPX_HOME/lib/environments.sh"
+. "$OPX_HOME/lib/init.sh"
 
 usage() {
   cat <<'EOF'
@@ -28,6 +29,8 @@ opx: run a command with this project's 1Password secrets
 
 Usage:
   opx [--env <name>] [--no-shared] [--] <command> [args...]
+  opx init [--token N] [--prefix P] [--environment E] [--shared F] [--force-nested]
+                            create .op.env for a new project (asks for each field)
   opx token set [--force]   store the token from the clipboard for this project
   opx token check           show what the project's token can see (no values)
   opx token remove          delete this project's token from the Keychain
@@ -234,11 +237,82 @@ cmd_status() {
   printf 'dotenv files: %s\n' "$([ "$CFG_ALLOW_DOTENV" = 1 ] && echo allowed || echo refused)"
 }
 
+# opx init ------------------------------------------------------------------------
+
+# _is_tty: prompts are shown only to a person (OPX_FORCE_TTY=1 lets tests take that path).
+_is_tty() { [ -t 0 ] || [ "${OPX_FORCE_TTY:-}" = 1 ]; }
+
+# _ask <prompt> <default>: read one line from stdin; empty answer keeps the default.
+_ask() {
+  local answer
+  printf '%s' "$1" >&2
+  IFS= read -r answer || true
+  printf '%s\n' "${answer:-$2}"
+}
+
+cmd_init() {
+  local token="" prefix="" environment="" shared="" force_nested=0
+  local have_token=0 have_prefix=0 have_env=0 have_shared=0
+  while [ $# -gt 0 ]; do
+    case "$1" in
+      --token) [ $# -ge 2 ] || die "$EX_USAGE" "--token needs a value"; token="$2"; have_token=1; shift 2 ;;
+      --token=*) token="${1#*=}"; have_token=1; shift ;;
+      --prefix) [ $# -ge 2 ] || die "$EX_USAGE" "--prefix needs a value"; prefix="$2"; have_prefix=1; shift 2 ;;
+      --prefix=*) prefix="${1#*=}"; have_prefix=1; shift ;;
+      --environment) [ $# -ge 2 ] || die "$EX_USAGE" "--environment needs a value"; environment="$2"; have_env=1; shift 2 ;;
+      --environment=*) environment="${1#*=}"; have_env=1; shift ;;
+      --shared) [ $# -ge 2 ] || die "$EX_USAGE" "--shared needs a value"; shared="$2"; have_shared=1; shift 2 ;;
+      --shared=*) shared="${1#*=}"; have_shared=1; shift ;;
+      --force-nested) force_nested=1; shift ;;
+      *) die "$EX_USAGE" "unknown option for init: $1 (see opx --help)" ;;
+    esac
+  done
+
+  local dir parent
+  dir="$(pwd -P)"
+  [ ! -e "$dir/.op.env" ] || die "$EX_USAGE" "$dir/.op.env already exists; edit it instead"
+  if parent="$(find_project_root)" && [ "$force_nested" -eq 0 ]; then
+    if _is_tty; then
+      local answer
+      answer="$(_ask "$parent already has an .op.env; create a nested project here? [y/N] " "")"
+      case "$answer" in y|Y|yes) ;; *) die "$EX_USAGE" "not created" ;; esac
+    else
+      die "$EX_USAGE" "$parent already has an .op.env; pass --force-nested to create a nested project in $dir"
+    fi
+  fi
+
+  local default_token
+  default_token="$(init_default_token "$dir")"
+  if _is_tty; then
+    printf 'Creating .op.env in %s\n' "$dir" >&2
+    [ "$have_token" -eq 1 ] || token="$(_ask "Keychain entry for this project's token [$default_token]: " "$default_token")"
+    [ "$have_prefix" -eq 1 ] || prefix="$(_ask "Environment prefix (optional): " "")"
+    [ "$have_env" -eq 1 ] || environment="$(_ask "Default Environment (optional): " "")"
+    [ "$have_shared" -eq 1 ] || shared="$(_ask "Shared references file (optional): " "")"
+  fi
+  [ -n "$token" ] || token="$default_token"
+
+  local content
+  content="$(init_render "$token" "$prefix" "$environment" "$shared")" ||
+    die "$EX_USAGE" "a value contains a double quote or a newline, which .op.env cannot hold"
+  printf '%s\n' "$content" >"$dir/.op.env"
+  printf 'wrote %s/.op.env\n' "$dir"
+
+  if [ -n "$shared" ] && [ ! -f "$dir/${shared#./}" ]; then
+    notice "warning: $shared does not exist yet; create it with op:// references before running opx"
+  fi
+  case "$(init_gitignore_local "$dir")" in
+    added) printf 'added .op.env.local to .gitignore\n' ;;
+  esac
+  printf 'next: copy the project'"'"'s service account token and run: opx token set\n'
+}
+
 # Dispatch ----------------------------------------------------------------------
 
 case "${1:-}" in
   ""|-h|--help) usage ;;
   --version) printf 'opx %s\n' "$OPX_VERSION" ;;
+  init) shift; cmd_init "$@" ;;
   token) shift; cmd_token "$@" ;;
   list) cmd_list ;;
   names) shift; cmd_names "$@" ;;

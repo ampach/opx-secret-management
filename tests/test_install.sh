@@ -12,7 +12,7 @@ test_install_creates_symlink() {
   assert_eq "$rc" "0"
   [ -L "$SANDBOX/prefix/opx" ] || fail "no symlink created"
   assert_eq "$(readlink "$SANDBOX/prefix/opx")" "$REPO_DIR/bin/opx"
-  assert_contains "$("$SANDBOX/prefix/opx" --version)" "0.1.0"
+  assert_contains "$("$SANDBOX/prefix/opx" --version)" "0.2.0"
   assert_contains "$out" "/plugin marketplace add ampach/opx-secret-management"
   assert_contains "$out" "/plugin install opx@opx-secret-management"
 }

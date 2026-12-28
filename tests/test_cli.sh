@@ -207,17 +207,17 @@ test_missing_command_is_usage_error() {
   assert_status 2
 }
 
-test_version_prints_0_1_0() {
+test_version_prints_current() {
   run_opx --version
   assert_status 0
-  assert_contains "$stdout" "0.1.0"
+  assert_contains "$stdout" "0.2.0"
 }
 
 test_works_through_symlink() {
   mkdir -p "$SANDBOX/bin" && ln -s "$OPX" "$SANDBOX/bin/opx"
   set +e; out="$("$SANDBOX/bin/opx" --version 2>&1)"; rc=$?; set -e
   assert_eq "$rc" "0"
-  assert_contains "$out" "0.1.0"
+  assert_contains "$out" "0.2.0"
 }
 
 # --- final review fixes ---
@@ -254,4 +254,74 @@ OP_ENVIRONMENT=acme'
   cd "$HOME/proj/child"
   run_opx true
   assert_status 4
+}
+
+# --- opx init ---
+
+test_init_with_flags_writes_file() {
+  load_libs config
+  mkdir -p "$HOME/newp" && _git -C "$HOME/newp" init && cd "$HOME/newp"
+  run_opx init --token op-sa-n --prefix "n · " --shared .env.shared
+  assert_status 0
+  load_config "$HOME/newp"
+  assert_eq "$CFG_TOKEN" "op-sa-n"
+  assert_eq "$CFG_ENV_PREFIX" "n · "
+  assert_eq "$CFG_SHARED" ".env.shared"
+  assert_eq "$CFG_ENVIRONMENT" ""
+  assert_contains "$(cat "$HOME/newp/.gitignore")" ".op.env.local"
+  assert_contains "$stdout" "opx token set"
+  assert_contains "$stderr" ".env.shared"
+  assert_eq "$(cat "$STUB_STATE/op.log")" ""
+  assert_eq "$(ls "$STUB_STATE/keychain")" ""
+}
+
+test_init_defaults_without_tty() {
+  load_libs config
+  mkdir -p "$HOME/plain" && cd "$HOME/plain"
+  run_opx init
+  assert_status 0
+  load_config "$HOME/plain"
+  assert_eq "$CFG_TOKEN" "op-sa-plain"
+  assert_not_contains "$(cat "$HOME/plain/.op.env")" "OP_ENV_PREFIX"
+}
+
+test_init_prompts_when_tty() {
+  load_libs config
+  mkdir -p "$HOME/tp" && cd "$HOME/tp"
+  set +e
+  printf '\nmyapp · \nacme\n\n' | OPX_FORCE_TTY=1 "$OPX" init >"$SANDBOX/out" 2>"$SANDBOX/err"
+  status=$?
+  set -e
+  assert_status 0
+  load_config "$HOME/tp"
+  assert_eq "$CFG_TOKEN" "op-sa-tp"
+  assert_eq "$CFG_ENV_PREFIX" "myapp · "
+  assert_eq "$CFG_ENVIRONMENT" "acme"
+  assert_eq "$CFG_SHARED" ""
+}
+
+test_init_refuses_existing() {
+  make_project ex 'OP_TOKEN=op-sa-keep'
+  cd "$HOME/ex"
+  run_opx init --token op-sa-new
+  assert_status 2
+  assert_eq "$(cat "$HOME/ex/.op.env")" "OP_TOKEN=op-sa-keep"
+}
+
+test_init_nested_requires_flag() {
+  make_project parent 'OP_TOKEN=op-sa-parent'
+  mkdir -p "$HOME/parent/child" && cd "$HOME/parent/child"
+  run_opx init
+  assert_status 2
+  [ ! -e "$HOME/parent/child/.op.env" ] || fail "nested .op.env written without --force-nested"
+  run_opx init --force-nested
+  assert_status 0
+  [ -f "$HOME/parent/child/.op.env" ] || fail "no .op.env with --force-nested"
+}
+
+test_init_rejects_unrepresentable_value() {
+  mkdir -p "$HOME/bad" && cd "$HOME/bad"
+  run_opx init --environment 'a"b'
+  assert_status 2
+  [ ! -e "$HOME/bad/.op.env" ] || fail "file written for an unrepresentable value"
 }

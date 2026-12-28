@@ -71,7 +71,16 @@ Done by whoever manages the project in 1Password.
    reference them (`url`, `token`, `api-key`), outside any section.
 3. **Create a service account** for the project with access to exactly those Environments
    (and the shared vault). Read-only unless you need writes. Save its token in 1Password.
-4. **Commit `.op.env`** in the project root. See [`examples/`](examples/):
+4. **Create and commit `.op.env`** in the project root. `opx init` asks for each field and writes
+   the file (it never overwrites an existing one, and adds `.op.env.local` to `.gitignore`):
+
+   ```sh
+   opx init
+   # or without questions, e.g. for scripts and agents:
+   opx init --token op-sa-myapp --prefix "myapp · " --shared .env.shared
+   ```
+
+   The result looks like this (see also [`examples/`](examples/)):
 
    ```sh
    # single Environment
@@ -124,6 +133,7 @@ opx -- list                           # run a command whose name matches a subco
 opx list                              # Environments the token can see
 opx names acme                        # variable names in an Environment (never values)
 opx check-shared                      # every reference in .env.shared resolves?
+opx init                              # create .op.env in a new project
 ```
 
 Pin the Environment you're working on, without typing `--env` each time:

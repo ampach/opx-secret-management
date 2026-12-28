@@ -29,8 +29,9 @@ project; don't ask again and don't block on it.
 - Never print secret values: no `printenv`, `env`, `echo $SECRET`, `set`, `op read`,
   `--reveal` or `--no-masking`. To inspect, use `opx names`, `opx list`, `opx status`.
   Print only what you need (a status code, a count, a boolean like `[ -n "$KEY" ]`).
-- Never run `opx token set`, `opx token remove`, or edit `.op.env`, `.op.env.local` or the
-  shared file unless the user asks you to.
+- Never run `opx token set`, `opx token remove`, `opx init`, or edit `.op.env`, `.op.env.local`
+  or the shared file unless the user asks you to. When asked to set up a project, use
+  `opx init` with flags rather than writing `.op.env` by hand.
 - If the project has several Environments (for example one per customer) and none is chosen,
   ask the user which one. Don't guess.
 
@@ -44,6 +45,7 @@ project; don't ask again and don't block on it.
 | `opx list` | Environments the project's token can see |
 | `opx names [<name>]` | Variable names in an Environment, never values |
 | `opx status` | Project folder, settings, whether a token is set |
+| `opx init --token <entry> [--prefix <p>] [--environment <e>] [--shared <file>]` | Create `.op.env` for a new project. Only when the user asks; always pass flags (never rely on its prompts); it refuses to overwrite an existing file |
 | `opx check-shared` | Check that every reference in the shared file resolves |
 
 ## When it fails
