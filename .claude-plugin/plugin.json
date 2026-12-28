@@ -1,0 +1,11 @@
+{
+  "name": "opx",
+  "description": "Run project commands with per-project 1Password secrets through opx; teaches the agent never to ask for or print keys",
+  "version": "0.1.0",
+  "author": {
+    "name": "Artsem Prashkovich"
+  },
+  "homepage": "https://github.com/ampach/opx-secret-management",
+  "repository": "https://github.com/ampach/opx-secret-management",
+  "keywords": ["1password", "secrets", "env", "local-development"]
+}

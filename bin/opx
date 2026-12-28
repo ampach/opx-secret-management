@@ -1,0 +1,248 @@
+#!/bin/bash
+# opx: run a command with one project's 1Password secrets.
+# See README.md. macOS only; bash 3.2 compatible.
+set -euo pipefail
+
+OPX_VERSION=0.1.0
+
+# Resolve the real location of this script (it is usually a symlink in ~/.local/bin).
+_self="${BASH_SOURCE[0]}"
+while [ -L "$_self" ]; do
+  _dir="$(cd "$(dirname "$_self")" && pwd -P)"
+  _self="$(readlink "$_self")"
+  case "$_self" in /*) ;; *) _self="$_dir/$_self" ;; esac
+done
+OPX_HOME="$(cd "$(dirname "$_self")/.." && pwd -P)"
+unset _self _dir
+
+# shellcheck source=../lib/common.sh
+. "$OPX_HOME/lib/common.sh"
+. "$OPX_HOME/lib/config.sh"
+. "$OPX_HOME/lib/keychain.sh"
+. "$OPX_HOME/lib/dotenv_guard.sh"
+. "$OPX_HOME/lib/environments.sh"
+
+usage() {
+  cat <<'EOF'
+opx: run a command with this project's 1Password secrets
+
+Usage:
+  opx [--env <name>] [--no-shared] [--] <command> [args...]
+  opx token set [--force]   store the token from the clipboard for this project
+  opx token check           show what the project's token can see (no values)
+  opx token remove          delete this project's token from the Keychain
+  opx list                  Environments the token can see
+  opx names [<name>]        variable names in an Environment (no values)
+  opx check-shared          check that every reference in OP_SHARED resolves
+  opx status                project, settings, token and Environment in effect
+  opx --help | --version
+
+The project is the nearest folder with an .op.env file. Use `opx -- <command>` to run a
+command whose name matches a subcommand (for example a script called `list`).
+
+Exit codes: 2 usage, 3 config, 4 token, 5 dotenv files present, 6 Environment,
+7 missing dependency or 1Password error; otherwise the command's own exit code.
+EOF
+}
+
+# Project context ------------------------------------------------------------
+
+ROOT=""
+
+# require_project: set ROOT and load config, or die.
+require_project() {
+  ROOT="$(find_project_root)" || die "$EX_CONFIG" "no .op.env found in this folder or its parents (up to $HOME)"
+  load_config "$ROOT"
+}
+
+# shared_path: absolute path of OP_SHARED (empty when unset); dies if the file is missing.
+shared_path() {
+  [ -n "$CFG_SHARED" ] || return 0
+  local p="$ROOT/${CFG_SHARED#./}"
+  [ -f "$p" ] || die "$EX_CONFIG" "OP_SHARED file not found: $p"
+  printf '%s\n' "$p"
+}
+
+# use_token: export only this project's token for op.
+use_token() {
+  local token
+  token="$(token_require "$CFG_TOKEN" "$(project_identity "$ROOT")")" || exit $?
+  unset OP_SERVICE_ACCOUNT_TOKEN OP_CONNECT_HOST OP_CONNECT_TOKEN
+  export OP_SERVICE_ACCOUNT_TOKEN="$token"
+}
+
+# chosen_environment <flag_value>: --env beats .op.env.local beats .op.env (already merged).
+chosen_environment() {
+  if [ -n "$1" ]; then printf '%s\n' "$1"; else printf '%s\n' "$CFG_ENVIRONMENT"; fi
+}
+
+die_no_environment() {
+  local names
+  names="$(env_names_stripped "$CFG_ENV_PREFIX")" || exit $?
+  die "$EX_ENV" "no Environment chosen. Pass --env <name>, or set OP_ENVIRONMENT in .op.env.local. Available:
+$(printf '%s\n' "${names:-(none)}" | sed 's/^/  /')"
+}
+
+# Subcommands -----------------------------------------------------------------
+
+cmd_run() {
+  local env_flag="" use_shared=1
+  while [ $# -gt 0 ]; do
+    case "$1" in
+      --env) [ $# -ge 2 ] || die "$EX_USAGE" "--env needs a name"; env_flag="$2"; shift 2 ;;
+      --env=*) env_flag="${1#--env=}"; shift ;;
+      --no-shared) use_shared=0; shift ;;
+      --) shift; break ;;
+      -*) die "$EX_USAGE" "unknown option: $1 (see opx --help)" ;;
+      *) break ;;
+    esac
+  done
+  [ $# -gt 0 ] || die "$EX_USAGE" "no command given (see opx --help)"
+
+  if ! ROOT="$(find_project_root)"; then
+    notice "no .op.env found; running without 1Password"
+    exec "$@"
+  fi
+  load_config "$ROOT"
+  require_deps
+  use_token
+  dotenv_guard "$ROOT" "${CFG_SHARED#./}" "$CFG_ALLOW_DOTENV"
+
+  local env_name id shared=""
+  env_name="$(chosen_environment "$env_flag")"
+  [ -n "$env_name" ] || die_no_environment
+  id="$(env_resolve_id "$CFG_ENV_PREFIX" "$env_name")" || exit $?
+  [ "$use_shared" -eq 1 ] && shared="$(shared_path)"
+
+  # `env -u` keeps the service account token away from the command and everything it starts;
+  # only `op` itself needs it.
+  if [ -n "$shared" ]; then
+    exec op run --env-file="$shared" --environment "$id" -- env -u OP_SERVICE_ACCOUNT_TOKEN "$@"
+  fi
+  exec op run --environment "$id" -- env -u OP_SERVICE_ACCOUNT_TOKEN "$@"
+}
+
+cmd_token() {
+  local sub="${1:-}"
+  shift || true
+  case "$sub" in
+    set) token_set "$@" ;;
+    check) token_check ;;
+    remove) require_project; token_remove "$CFG_TOKEN" && printf 'removed Keychain entry %s\n' "$CFG_TOKEN" ||
+      die "$EX_TOKEN" "no Keychain entry named $CFG_TOKEN" ;;
+    *) die "$EX_USAGE" "usage: opx token set [--force] | check | remove" ;;
+  esac
+}
+
+token_set() {
+  local force=0 token bound
+  case "${1:-}" in
+    --force) force=1 ;;
+    "") ;;
+    *) die "$EX_USAGE" "usage: opx token set [--force]" ;;
+  esac
+  require_project
+  require_deps
+  token="$(token_validate "$(pbpaste)")" ||
+    die "$EX_USAGE" "the clipboard does not hold a service account token (expected ops_..., 200+ characters). Copy the token from 1Password and try again."
+  local identity
+  identity="$(project_identity "$ROOT")"
+  bound="$(token_bound_root "$CFG_TOKEN")"
+  if [ -n "$bound" ] && [ "$bound" != "$identity" ] && [ "$force" -eq 0 ]; then
+    if [ -t 0 ]; then
+      printf 'Keychain entry %s is bound to %s. Rebind it to %s? [y/N] ' "$CFG_TOKEN" "$bound" "$identity" >&2
+      local answer
+      read -r answer
+      case "$answer" in y|Y|yes) ;; *) die "$EX_USAGE" "not changed" ;; esac
+    else
+      die "$EX_USAGE" "Keychain entry $CFG_TOKEN is bound to $bound; rerun with --force to rebind it to $identity"
+    fi
+  fi
+  token_store "$CFG_TOKEN" "$identity" "$token"
+  printf '' | pbcopy
+  printf 'stored: %s… (%s chars) in Keychain entry %s for %s\n' "${token:0:4}" "${#token}" "$CFG_TOKEN" "$ROOT"
+  printf 'clipboard cleared\n'
+}
+
+token_check() {
+  require_project
+  require_deps
+  use_token
+  local t="$OP_SERVICE_ACCOUNT_TOKEN" vaults envs outside
+  printf 'project:      %s\n' "$ROOT"
+  printf 'token:        %s… (%s chars), Keychain entry %s\n' "${t:0:4}" "${#t}" "$CFG_TOKEN"
+  op whoami >/dev/null || die "$EX_DEP" "the token was rejected by 1Password (see the op error above)"
+  vaults="$(op vault list --format json | jq -r '.[].name' | LC_ALL=C sort)" || die "$EX_DEP" "could not list vaults"
+  envs="$(env_list_json | jq -r '.[].name' | LC_ALL=C sort)"
+  printf 'vaults:\n%s\n' "$(printf '%s\n' "${vaults:-(none)}" | sed 's/^/  /')"
+  printf 'environments:\n%s\n' "$(printf '%s\n' "${envs:-(none)}" | sed 's/^/  /')"
+  if [ -n "$CFG_ENV_PREFIX" ] && [ -n "$envs" ]; then
+    outside="$(printf '%s\n' "$envs" | awk -v p="$CFG_ENV_PREFIX" 'index($0, p) != 1')"
+    if [ -n "$outside" ]; then
+      notice "warning: the token can see Environments outside \"$CFG_ENV_PREFIX\" (is the service account over-scoped?): $(printf '%s' "$outside" | tr '\n' ' ')"
+    fi
+  fi
+}
+
+cmd_list() {
+  require_project
+  require_deps
+  use_token
+  env_names_stripped "$CFG_ENV_PREFIX"
+}
+
+cmd_names() {
+  require_project
+  require_deps
+  use_token
+  local env_name id
+  env_name="$(chosen_environment "${1:-}")"
+  [ -n "$env_name" ] || die_no_environment
+  id="$(env_resolve_id "$CFG_ENV_PREFIX" "$env_name")" || exit $?
+  # Without --reveal, op withholds concealed values; only names are printed in any case.
+  op environment secret list "$id" --format json | jq -r '.[] | (.name // .key)' | LC_ALL=C sort ||
+    die "$EX_DEP" "could not list the variables in \"$env_name\""
+}
+
+cmd_check_shared() {
+  require_project
+  require_deps
+  [ -n "$CFG_SHARED" ] || die "$EX_CONFIG" "OP_SHARED is not set in .op.env"
+  use_token
+  local shared
+  shared="$(shared_path)"
+  if op run --env-file="$shared" -- true; then
+    printf 'all references in %s resolve\n' "$CFG_SHARED"
+  else
+    die "$EX_DEP" "some references in $CFG_SHARED do not resolve (see the op error above)"
+  fi
+}
+
+cmd_status() {
+  require_project
+  local bound token_state="missing"
+  if token_read "$CFG_TOKEN" >/dev/null; then
+    bound="$(token_bound_root "$CFG_TOKEN")"
+    if [ "$bound" = "$(project_identity "$ROOT")" ]; then token_state="present"; else token_state="bound to ${bound:-no folder} (run opx token set)"; fi
+  fi
+  printf 'project:      %s\n' "$ROOT"
+  printf 'token entry:  %s\n' "$CFG_TOKEN"
+  printf 'token: %s\n' "$token_state"
+  printf 'prefix:       %s\n' "${CFG_ENV_PREFIX:-(none)}"
+  printf 'environment:  %s\n' "${CFG_ENVIRONMENT:-(none chosen)}"
+  printf 'shared:       %s\n' "${CFG_SHARED:-(none)}"
+  printf 'dotenv files: %s\n' "$([ "$CFG_ALLOW_DOTENV" = 1 ] && echo allowed || echo refused)"
+}
+
+# Dispatch ----------------------------------------------------------------------
+
+case "${1:-}" in
+  ""|-h|--help) usage ;;
+  --version) printf 'opx %s\n' "$OPX_VERSION" ;;
+  token) shift; cmd_token "$@" ;;
+  list) cmd_list ;;
+  names) shift; cmd_names "$@" ;;
+  check-shared) cmd_check_shared ;;
+  status) cmd_status ;;
+  *) cmd_run "$@" ;;
+esac

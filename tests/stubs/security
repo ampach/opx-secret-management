@@ -1,0 +1,46 @@
+#!/bin/bash
+# Stub macOS `security` with a file-backed keychain in $STUB_STATE/keychain.
+set -u
+cmd="${1:-}"; shift || true
+account="" service="" password="" comment="" want_pw=0 have_comment=0
+while [ $# -gt 0 ]; do
+  case "$1" in
+    -a) account="$2"; shift 2 ;;
+    -s) service="$2"; shift 2 ;;
+    -w) if [ "$cmd" = "find-generic-password" ]; then want_pw=1; shift; else password="$2"; shift 2; fi ;;
+    -j) comment="$2"; have_comment=1; shift 2 ;;
+    -U) shift ;;
+    *) echo "security stub: unsupported option $1" >&2; exit 2 ;;
+  esac
+done
+dir="$STUB_STATE/keychain"
+mkdir -p "$dir"
+f="$dir/$service"
+case "$cmd" in
+  add-generic-password)
+    printf '%s' "$password" >"$f"
+    if [ $have_comment -eq 1 ]; then printf '%s' "$comment" >"$f.comment"; fi ;;
+  find-generic-password)
+    if [ ! -f "$f" ]; then
+      echo "security: SecKeychainSearchCopyNext: The specified item could not be found in the keychain." >&2
+      exit 44
+    fi
+    if [ $want_pw -eq 1 ]; then cat "$f"; echo; exit 0; fi
+    c=""; [ -f "$f.comment" ] && c="$(cat "$f.comment")"
+    echo "keychain: \"$HOME/Library/Keychains/login.keychain-db\""
+    echo "attributes:"
+    if LC_ALL=C grep -q '[^ -~]' "$f.comment" 2>/dev/null; then
+      printf '    "icmt"<blob>=0x%s  "%s"\n' "$(xxd -p "$f.comment" | tr -d '\n' | tr 'a-f' 'A-F')" "$c"
+    else
+      printf '    "icmt"<blob>="%s"\n' "$c"
+    fi
+    printf '    "svce"<blob>="%s"\n' "$service"
+    printf '    "acct"<blob>="%s"\n' "$account" ;;
+  delete-generic-password)
+    if [ ! -f "$f" ]; then
+      echo "security: SecKeychainSearchCopyNext: The specified item could not be found in the keychain." >&2
+      exit 44
+    fi
+    rm -f "$f" "$f.comment" ;;
+  *) echo "security stub: unsupported command $cmd" >&2; exit 2 ;;
+esac

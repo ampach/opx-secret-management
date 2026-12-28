@@ -1,0 +1,21 @@
+{
+  "name": "opx-secret-management",
+  "description": "opx: per-project 1Password secrets for local development, with an agent skill",
+  "owner": {
+    "name": "Artsem Prashkovich",
+    "url": "https://github.com/ampach"
+  },
+  "plugins": [
+    {
+      "name": "opx",
+      "description": "Run project commands with per-project 1Password secrets through opx",
+      "source": "./",
+      "version": "0.1.0",
+      "category": "development",
+      "tags": [
+        "1password",
+        "secrets"
+      ]
+    }
+  ]
+}

@@ -1,0 +1,31 @@
+#!/bin/bash
+# Stub 1Password CLI. State lives in $STUB_STATE.
+set -u
+printf '%s token=%s\n' "$*" "${OP_SERVICE_ACCOUNT_TOKEN:-}" >>"$STUB_STATE/op.log"
+if [ -n "${STUB_OP_EXIT:-}" ]; then
+  echo "[ERROR] stub op failure" >&2
+  exit "$STUB_OP_EXIT"
+fi
+case "${1:-} ${2:-}" in
+  "--version ")
+    echo "${STUB_OP_VERSION:-2.44.0}" ;;
+  "environment list")
+    cat "$STUB_STATE/environments.json" ;;
+  "environment secret")
+    # op environment secret list <id> --format json
+    f="$STUB_STATE/secrets-${4:-}.json"
+    if [ -f "$f" ]; then cat "$f"; else echo "[ERROR] no such environment" >&2; exit 1; fi ;;
+  "whoami "*)
+    echo "User Type: SERVICE_ACCOUNT" ;;
+  "vault list")
+    cat "$STUB_STATE/vaults.json" ;;
+  "run "*)
+    shift
+    while [ $# -gt 0 ] && [ "$1" != "--" ]; do shift; done
+    [ "${1:-}" = "--" ] && shift
+    export STUB_SECRET=supersecretvalue
+    exec "$@" ;;
+  *)
+    echo "[ERROR] stub op: unsupported: $*" >&2
+    exit 1 ;;
+esac
