@@ -268,9 +268,18 @@ cmd_init() {
     esac
   done
 
-  local dir parent
+  local dir parent home
   dir="$(pwd -P)"
-  [ ! -e "$dir/.op.env" ] || die "$EX_USAGE" "$dir/.op.env already exists; edit it instead"
+  home="$(cd "$HOME" 2>/dev/null && pwd -P || printf '%s' "$HOME")"
+  if [ "$dir" = "$home" ] || [ "$dir" = "/" ]; then
+    die "$EX_USAGE" "refusing to create .op.env in $dir: every folder below it would become part of this project. Run opx init in the project folder."
+  fi
+  if [ -e "$dir/.op.env" ] || [ -L "$dir/.op.env" ]; then
+    die "$EX_USAGE" "$dir/.op.env already exists; edit it instead"
+  fi
+  case "$shared" in
+    /*) die "$EX_USAGE" "--shared must be a path relative to the project folder, not $shared" ;;
+  esac
   if parent="$(find_project_root)" && [ "$force_nested" -eq 0 ]; then
     if _is_tty; then
       local answer
@@ -286,16 +295,21 @@ cmd_init() {
   if _is_tty; then
     printf 'Creating .op.env in %s\n' "$dir" >&2
     [ "$have_token" -eq 1 ] || token="$(_ask "Keychain entry for this project's token [$default_token]: " "$default_token")"
-    [ "$have_prefix" -eq 1 ] || prefix="$(_ask "Environment prefix (optional): " "")"
+    [ "$have_prefix" -eq 1 ] || prefix="$(_ask 'Environment prefix, including any separator (optional, e.g. "myapp · "): ' "")"
     [ "$have_env" -eq 1 ] || environment="$(_ask "Default Environment (optional): " "")"
-    [ "$have_shared" -eq 1 ] || shared="$(_ask "Shared references file (optional): " "")"
+    [ "$have_shared" -eq 1 ] || shared="$(_ask "Shared references file (optional, e.g. .env.shared): " "")"
+    case "$shared" in
+      /*) die "$EX_USAGE" "the shared file must be a path relative to the project folder, not $shared" ;;
+    esac
   fi
   [ -n "$token" ] || token="$default_token"
 
   local content
   content="$(init_render "$token" "$prefix" "$environment" "$shared")" ||
     die "$EX_USAGE" "a value contains a double quote or a newline, which .op.env cannot hold"
-  printf '%s\n' "$content" >"$dir/.op.env"
+  # noclobber: never truncate a file that appeared while the prompts were open
+  ( set -C; printf '%s\n' "$content" >"$dir/.op.env" ) 2>/dev/null ||
+    die "$EX_USAGE" "could not create $dir/.op.env (it appeared meanwhile, or the folder is not writable)"
   printf 'wrote %s/.op.env\n' "$dir"
 
   if [ -n "$shared" ] && [ ! -f "$dir/${shared#./}" ]; then

@@ -325,3 +325,33 @@ test_init_rejects_unrepresentable_value() {
   assert_status 2
   [ ! -e "$HOME/bad/.op.env" ] || fail "file written for an unrepresentable value"
 }
+
+test_init_refuses_home() {
+  cd "$HOME"
+  run_opx init --force-nested
+  assert_status 2
+  [ ! -e "$HOME/.op.env" ] || fail "created ~/.op.env"
+}
+
+test_init_refuses_dangling_symlink() {
+  mkdir -p "$HOME/ln" "$HOME/elsewhere" && cd "$HOME/ln"
+  ln -s "$HOME/elsewhere/target" .op.env
+  run_opx init --token op-sa-x
+  assert_status 2
+  [ ! -e "$HOME/elsewhere/target" ] || fail "wrote through a dangling symlink"
+}
+
+test_init_rejects_absolute_shared() {
+  mkdir -p "$HOME/abs" && cd "$HOME/abs"
+  run_opx init --shared /etc/hosts
+  assert_status 2
+  [ ! -e "$HOME/abs/.op.env" ] || fail "file written with an absolute OP_SHARED"
+}
+
+test_init_prefix_prompt_shows_example() {
+  mkdir -p "$HOME/px" && cd "$HOME/px"
+  set +e
+  printf '\n\n\n\n' | OPX_FORCE_TTY=1 "$OPX" init >"$SANDBOX/out" 2>"$SANDBOX/err"
+  set -e
+  assert_contains "$(cat "$SANDBOX/err")" 'e.g. "myapp · "'
+}
